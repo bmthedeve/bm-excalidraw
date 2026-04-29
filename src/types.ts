@@ -40,6 +40,15 @@ export type PersistedDiagram = {
   architecture: ArchitectureState;
 };
 
+export type RawExcalidrawDiagram = {
+  type?: string;
+  version?: number;
+  source?: string;
+  elements?: unknown[];
+  appState?: Record<string, unknown>;
+  files?: Record<string, unknown>;
+};
+
 export const createEmptyMetadata = (
   elementId: string,
 ): ArchitectureElementMetadata => ({

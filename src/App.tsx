@@ -30,6 +30,7 @@ import {
   ArchitectureElementMetadata,
   ArchitectureState,
   PersistedDiagram,
+  RawExcalidrawDiagram,
   createEmptyMetadata,
   defaultArchitectureState,
 } from "./types";
@@ -162,22 +163,51 @@ const toViewportPoint = (
   );
 };
 
-const normalizeImportedDiagram = (diagram: PersistedDiagram): PersistedDiagram => ({
-  excalidrawScene: {
-    elements: diagram.excalidrawScene?.elements ?? [],
-    appState: diagram.excalidrawScene?.appState ?? {},
-    files: diagram.excalidrawScene?.files ?? {},
-  },
-  architecture: {
-    ...defaultArchitectureState,
-    ...diagram.architecture,
-    settings: {
-      ...defaultArchitectureState.settings,
-      ...diagram.architecture?.settings,
+const isPersistedDiagram = (diagram: unknown): diagram is PersistedDiagram =>
+  Boolean(
+    diagram &&
+      typeof diagram === "object" &&
+      "excalidrawScene" in diagram &&
+      "architecture" in diagram,
+  );
+
+const normalizeImportedDiagram = (
+  diagram: PersistedDiagram | RawExcalidrawDiagram,
+): PersistedDiagram => {
+  if (isPersistedDiagram(diagram)) {
+    return {
+      excalidrawScene: {
+        elements: diagram.excalidrawScene?.elements ?? [],
+        appState: diagram.excalidrawScene?.appState ?? {},
+        files: diagram.excalidrawScene?.files ?? {},
+      },
+      architecture: {
+        ...defaultArchitectureState,
+        ...diagram.architecture,
+        settings: {
+          ...defaultArchitectureState.settings,
+          ...diagram.architecture?.settings,
+        },
+        elements: diagram.architecture?.elements ?? {},
+      },
+    };
+  }
+
+  return {
+    excalidrawScene: {
+      elements: diagram.elements ?? [],
+      appState: diagram.appState ?? {},
+      files: diagram.files ?? {},
     },
-    elements: diagram.architecture?.elements ?? {},
-  },
-});
+    architecture: {
+      ...defaultArchitectureState,
+      settings: {
+        ...defaultArchitectureState.settings,
+      },
+      elements: {},
+    },
+  };
+};
 
 function App() {
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
@@ -506,7 +536,9 @@ function App() {
     }
 
     const text = await file.text();
-    const diagram = normalizeImportedDiagram(JSON.parse(text) as PersistedDiagram);
+    const diagram = normalizeImportedDiagram(
+      JSON.parse(text) as PersistedDiagram | RawExcalidrawDiagram,
+    );
     setArchitecture(diagram.architecture);
     setInitialData({
       elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
@@ -576,10 +608,10 @@ function App() {
             ref={importInputRef}
             className="hidden-input"
             type="file"
-            accept="application/json,.json"
+            accept="application/json,.json,.excalidraw"
             onChange={importJson}
           />
-          <button className="icon-button" onClick={() => importInputRef.current?.click()} title="Import JSON">
+          <button className="icon-button" onClick={() => importInputRef.current?.click()} title="Import JSON or Excalidraw file">
             <FileUp size={17} />
           </button>
           <button className="icon-button" onClick={exportJson} title="Export JSON">
