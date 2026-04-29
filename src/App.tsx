@@ -36,6 +36,10 @@ import {
 } from "./types";
 
 const STORAGE_KEY = "architecture-canvas:v1";
+const DATABASE_NAME = "architecture-canvas";
+const DATABASE_VERSION = 1;
+const DIAGRAM_STORE = "diagrams";
+const ACTIVE_DIAGRAM_ID = "active";
 
 type SceneState = {
   elements: readonly OrderedExcalidrawElement[];
@@ -209,6 +213,105 @@ const normalizeImportedDiagram = (
   };
 };
 
+const openDiagramDatabase = () =>
+  new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(DIAGRAM_STORE)) {
+        database.createObjectStore(DIAGRAM_STORE);
+      }
+    };
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+const loadDiagramFromIndexedDb = async () => {
+  const database = await openDiagramDatabase();
+
+  return new Promise<PersistedDiagram | null>((resolve, reject) => {
+    const transaction = database.transaction(DIAGRAM_STORE, "readonly");
+    const store = transaction.objectStore(DIAGRAM_STORE);
+    const request = store.get(ACTIVE_DIAGRAM_ID);
+
+    request.onsuccess = () => {
+      resolve(request.result ? normalizeImportedDiagram(request.result as PersistedDiagram) : null);
+    };
+    request.onerror = () => reject(request.error);
+    transaction.oncomplete = () => database.close();
+  });
+};
+
+const saveDiagramToIndexedDb = async (diagram: PersistedDiagram) => {
+  const database = await openDiagramDatabase();
+
+  return new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(DIAGRAM_STORE, "readwrite");
+    const store = transaction.objectStore(DIAGRAM_STORE);
+    const request = store.put(diagram, ACTIVE_DIAGRAM_ID);
+
+    request.onerror = () => reject(request.error);
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => reject(transaction.error);
+  });
+};
+
+const loadDiagramFromLocalStorage = () => {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  return saved ? normalizeImportedDiagram(JSON.parse(saved) as PersistedDiagram) : null;
+};
+
+const saveDiagramToLocalStorage = (diagram: PersistedDiagram) => {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(diagram));
+};
+
+const buildPersistedDiagram = (
+  scene: SceneState,
+  architecture: ArchitectureState,
+): PersistedDiagram => ({
+  excalidrawScene: {
+    elements: [...scene.elements],
+    appState: safeAppStateForExport(scene.appState),
+    files: scene.files ?? {},
+  },
+  architecture,
+});
+
+const applyDiagramToEditor = (
+  diagram: PersistedDiagram,
+  setArchitecture: (architecture: ArchitectureState) => void,
+  setInitialData: (initialData: ExcalidrawInitialDataState) => void,
+  excalidrawApi?: ExcalidrawImperativeAPI | null,
+) => {
+  setArchitecture(diagram.architecture);
+  setInitialData({
+    elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
+    appState: diagram.excalidrawScene.appState,
+    files: diagram.excalidrawScene.files as BinaryFiles,
+  });
+
+  if (!excalidrawApi) {
+    return;
+  }
+
+  excalidrawApi.updateScene({
+    elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
+    appState: diagram.excalidrawScene.appState as unknown as AppState,
+    collaborators: new Map(),
+  });
+
+  if (diagram.excalidrawScene.files) {
+    excalidrawApi.addFiles(
+      Object.values(diagram.excalidrawScene.files) as BinaryFiles[keyof BinaryFiles][],
+    );
+  }
+};
+
 function App() {
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [scene, setScene] = useState<SceneState>({
@@ -236,42 +339,75 @@ function App() {
   }, [architecture]);
 
   useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) {
-      setIsHydrated(true);
-      return;
-    }
+    let isMounted = true;
 
-    try {
-      const diagram = normalizeImportedDiagram(JSON.parse(saved) as PersistedDiagram);
-      setArchitecture(diagram.architecture);
-      setInitialData({
-        elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
-        appState: diagram.excalidrawScene.appState,
-        files: diagram.excalidrawScene.files as BinaryFiles,
-      });
-    } catch {
-      localStorage.removeItem(STORAGE_KEY);
-    } finally {
-      setIsHydrated(true);
-    }
+    const hydrate = async () => {
+      try {
+        const diagram = (await loadDiagramFromIndexedDb()) ?? loadDiagramFromLocalStorage();
+        if (diagram && isMounted) {
+          applyDiagramToEditor(diagram, setArchitecture, setInitialData);
+        }
+      } catch {
+        try {
+          const diagram = loadDiagramFromLocalStorage();
+          if (diagram && isMounted) {
+            applyDiagramToEditor(diagram, setArchitecture, setInitialData);
+          }
+        } catch {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+      } finally {
+        if (isMounted) {
+          setIsHydrated(true);
+        }
+      }
+    };
+
+    void hydrate();
+
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   useEffect(() => {
+    if (!isHydrated) {
+      return;
+    }
+
     if (!scene.elements.length && !Object.keys(architecture.elements).length) {
       return;
     }
 
-    const diagram: PersistedDiagram = {
-      excalidrawScene: {
-        elements: [...scene.elements],
-        appState: safeAppStateForExport(scene.appState),
-        files: scene.files ?? {},
-      },
-      architecture,
+    const diagram = buildPersistedDiagram(scene, architecture);
+    const saveTimer = window.setTimeout(() => {
+      void saveDiagramToIndexedDb(diagram).catch(() => {
+        try {
+          saveDiagramToLocalStorage(diagram);
+        } catch {
+          // IndexedDB is the primary persistence path for larger scenes.
+        }
+      });
+    }, 250);
+
+    return () => window.clearTimeout(saveTimer);
+  }, [architecture, isHydrated, scene]);
+
+  useEffect(() => {
+    const openImporter = (event: KeyboardEvent) => {
+      const isOpenShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o";
+      if (!isOpenShortcut) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      importInputRef.current?.click();
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(diagram));
-  }, [architecture, scene]);
+
+    window.addEventListener("keydown", openImporter, { capture: true });
+    return () => window.removeEventListener("keydown", openImporter, { capture: true });
+  }, []);
 
   const selectedElement = useMemo(
     () => scene.elements.find((element) => element.id === selectedElementId),
@@ -539,20 +675,8 @@ function App() {
     const diagram = normalizeImportedDiagram(
       JSON.parse(text) as PersistedDiagram | RawExcalidrawDiagram,
     );
-    setArchitecture(diagram.architecture);
-    setInitialData({
-      elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
-      appState: diagram.excalidrawScene.appState,
-      files: diagram.excalidrawScene.files as BinaryFiles,
-    });
-    excalidrawApi.updateScene({
-      elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
-      appState: diagram.excalidrawScene.appState as unknown as AppState,
-      collaborators: new Map(),
-    });
-    if (diagram.excalidrawScene.files) {
-      excalidrawApi.addFiles(Object.values(diagram.excalidrawScene.files) as BinaryFiles[keyof BinaryFiles][]);
-    }
+    applyDiagramToEditor(diagram, setArchitecture, setInitialData, excalidrawApi);
+    await saveDiagramToIndexedDb(diagram).catch(() => saveDiagramToLocalStorage(diagram));
     event.target.value = "";
   };
 
