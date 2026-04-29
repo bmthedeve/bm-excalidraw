@@ -1,0 +1,820 @@
+import {
+  Excalidraw,
+  exportToBlob,
+  sceneCoordsToViewportCoords,
+} from "@excalidraw/excalidraw";
+import type {
+  AppState,
+  BinaryFiles,
+  ExcalidrawImperativeAPI,
+  ExcalidrawInitialDataState,
+} from "@excalidraw/excalidraw/types";
+import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import {
+  Download,
+  Eye,
+  EyeOff,
+  FileDown,
+  FileUp,
+  Image,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Search,
+  StickyNote,
+  Trash2,
+  X,
+} from "lucide-react";
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArchitectureElementMetadata,
+  ArchitectureState,
+  PersistedDiagram,
+  createEmptyMetadata,
+  defaultArchitectureState,
+} from "./types";
+
+const STORAGE_KEY = "architecture-canvas:v1";
+
+type SceneState = {
+  elements: readonly OrderedExcalidrawElement[];
+  appState: AppState | null;
+  files: BinaryFiles | null;
+};
+
+type HoveredNote = {
+  elementId: string;
+  x: number;
+  y: number;
+};
+
+const safeAppStateForExport = (appState: AppState | null) => {
+  if (!appState) {
+    return {};
+  }
+
+  const {
+    collaborators,
+    selectedElementIds,
+    selectedGroupIds,
+    resizingElement,
+    ...rest
+  } = appState;
+
+  void collaborators;
+  void selectedElementIds;
+  void selectedGroupIds;
+  void resizingElement;
+
+  return rest;
+};
+
+const hasMetadataContent = (metadata?: ArchitectureElementMetadata) =>
+  Boolean(
+    metadata &&
+      (metadata.name.trim() ||
+        metadata.notes.trim() ||
+        metadata.owner.trim() ||
+        metadata.environment ||
+        metadata.criticality ||
+        metadata.status ||
+        metadata.links.length),
+  );
+
+const hasNoteContent = (metadata?: ArchitectureElementMetadata) =>
+  Boolean(metadata?.notes.trim());
+
+const triggerDownload = (filename: string, data: Blob | string) => {
+  const blob = typeof data === "string" ? new Blob([data], { type: "application/json" }) : data;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
+
+const getElementLabel = (
+  element: OrderedExcalidrawElement | undefined,
+  metadata: ArchitectureElementMetadata | undefined,
+) => {
+  if (metadata?.name.trim()) {
+    return metadata.name.trim();
+  }
+
+  if (element && "text" in element && typeof element.text === "string" && element.text.trim()) {
+    return element.text.trim();
+  }
+
+  return "Architecture component";
+};
+
+const findElementAtPoint = (
+  elements: readonly OrderedExcalidrawElement[],
+  x: number,
+  y: number,
+) => {
+  for (let index = elements.length - 1; index >= 0; index -= 1) {
+    const element = elements[index];
+    if (element.isDeleted || element.type === "selection") {
+      continue;
+    }
+
+    const minX = Math.min(element.x, element.x + element.width);
+    const maxX = Math.max(element.x, element.x + element.width);
+    const minY = Math.min(element.y, element.y + element.height);
+    const maxY = Math.max(element.y, element.y + element.height);
+    const padding = 8;
+
+    if (
+      x >= minX - padding &&
+      x <= maxX + padding &&
+      y >= minY - padding &&
+      y <= maxY + padding
+    ) {
+      return element;
+    }
+  }
+
+  return null;
+};
+
+const toViewportPoint = (
+  element: OrderedExcalidrawElement,
+  appState: AppState | null,
+) => {
+  if (!appState) {
+    return { x: element.x + element.width, y: element.y };
+  }
+
+  return sceneCoordsToViewportCoords(
+    {
+      sceneX: element.x + element.width,
+      sceneY: element.y,
+    },
+    {
+      zoom: appState.zoom,
+      offsetLeft: 0,
+      offsetTop: 0,
+      scrollX: appState.scrollX,
+      scrollY: appState.scrollY,
+    },
+  );
+};
+
+const normalizeImportedDiagram = (diagram: PersistedDiagram): PersistedDiagram => ({
+  excalidrawScene: {
+    elements: diagram.excalidrawScene?.elements ?? [],
+    appState: diagram.excalidrawScene?.appState ?? {},
+    files: diagram.excalidrawScene?.files ?? {},
+  },
+  architecture: {
+    ...defaultArchitectureState,
+    ...diagram.architecture,
+    settings: {
+      ...defaultArchitectureState.settings,
+      ...diagram.architecture?.settings,
+    },
+    elements: diagram.architecture?.elements ?? {},
+  },
+});
+
+function App() {
+  const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
+  const [scene, setScene] = useState<SceneState>({
+    elements: [],
+    appState: null,
+    files: null,
+  });
+  const [architecture, setArchitecture] = useState<ArchitectureState>(defaultArchitectureState);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [hoveredNote, setHoveredNote] = useState<HoveredNote | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const sceneRef = useRef(scene);
+  const architectureRef = useRef(architecture);
+
+  useEffect(() => {
+    sceneRef.current = scene;
+  }, [scene]);
+
+  useEffect(() => {
+    architectureRef.current = architecture;
+  }, [architecture]);
+
+  useEffect(() => {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (!saved) {
+      setIsHydrated(true);
+      return;
+    }
+
+    try {
+      const diagram = normalizeImportedDiagram(JSON.parse(saved) as PersistedDiagram);
+      setArchitecture(diagram.architecture);
+      setInitialData({
+        elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
+        appState: diagram.excalidrawScene.appState,
+        files: diagram.excalidrawScene.files as BinaryFiles,
+      });
+    } catch {
+      localStorage.removeItem(STORAGE_KEY);
+    } finally {
+      setIsHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!scene.elements.length && !Object.keys(architecture.elements).length) {
+      return;
+    }
+
+    const diagram: PersistedDiagram = {
+      excalidrawScene: {
+        elements: [...scene.elements],
+        appState: safeAppStateForExport(scene.appState),
+        files: scene.files ?? {},
+      },
+      architecture,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(diagram));
+  }, [architecture, scene]);
+
+  const selectedElement = useMemo(
+    () => scene.elements.find((element) => element.id === selectedElementId),
+    [scene.elements, selectedElementId],
+  );
+
+  const selectedMetadata = selectedElementId
+    ? architecture.elements[selectedElementId] ?? createEmptyMetadata(selectedElementId)
+    : null;
+
+  const hoveredElement = hoveredNote
+    ? scene.elements.find((element) => element.id === hoveredNote.elementId)
+    : undefined;
+  const hoveredMetadata = hoveredNote ? architecture.elements[hoveredNote.elementId] : undefined;
+
+  const searchableElements = useMemo(
+    () =>
+      scene.elements
+        .map((element) => {
+          const metadata = architecture.elements[element.id];
+          const visibleText =
+            "text" in element && typeof element.text === "string" ? element.text : "";
+          return {
+            element,
+            metadata,
+            haystack: [
+              visibleText,
+              metadata?.name,
+              metadata?.notes,
+              metadata?.owner,
+              metadata?.environment,
+              metadata?.criticality,
+              metadata?.status,
+              ...(metadata?.links.flatMap((link) => [link.label, link.url]) ?? []),
+            ]
+              .filter(Boolean)
+              .join(" ")
+              .toLowerCase(),
+          };
+        })
+        .filter(({ haystack }) => haystack),
+    [architecture.elements, scene.elements],
+  );
+
+  const searchResults = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) {
+      return [];
+    }
+    return searchableElements.filter(({ haystack }) => haystack.includes(query));
+  }, [searchQuery, searchableElements]);
+
+  const updateSettings = (settings: Partial<ArchitectureState["settings"]>) => {
+    setArchitecture((current) => ({
+      ...current,
+      settings: {
+        ...current.settings,
+        ...settings,
+      },
+    }));
+  };
+
+  const handleExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI) => {
+    setExcalidrawApi((current) => (current === api ? current : api));
+  }, []);
+
+  const handleCanvasChange = useCallback(
+    (
+      elements: readonly OrderedExcalidrawElement[],
+      appState: AppState,
+      files: BinaryFiles,
+    ) => {
+      setScene((current) => {
+        if (
+          current.elements === elements &&
+          current.appState === appState &&
+          current.files === files
+        ) {
+          return current;
+        }
+
+        return { elements, appState, files };
+      });
+
+      const selectedIds = Object.keys(appState.selectedElementIds ?? {});
+      const nextSelectedId = selectedIds[selectedIds.length - 1] ?? null;
+      setSelectedElementId((current) => (current === nextSelectedId ? current : nextSelectedId));
+    },
+    [],
+  );
+
+  const handlePointerUpdate = useCallback(
+    (payload: {
+      pointer: { x: number; y: number; tool: "pointer" | "laser" };
+      button: "down" | "up";
+    }) => {
+      const currentScene = sceneRef.current;
+      const currentArchitecture = architectureRef.current;
+      const hitElement = findElementAtPoint(
+        currentScene.elements,
+        payload.pointer.x,
+        payload.pointer.y,
+      );
+
+      if (!currentArchitecture.settings.showHoverNotes || !hitElement) {
+        setHoveredNote((current) => (current === null ? current : null));
+        return;
+      }
+
+      const metadata = currentArchitecture.elements[hitElement.id];
+      if (!hasNoteContent(metadata)) {
+        setHoveredNote((current) => (current === null ? current : null));
+        return;
+      }
+
+      const point = currentScene.appState
+        ? sceneCoordsToViewportCoords(
+            {
+              sceneX: payload.pointer.x,
+              sceneY: payload.pointer.y,
+            },
+            {
+              zoom: currentScene.appState.zoom,
+              offsetLeft: 0,
+              offsetTop: 0,
+              scrollX: currentScene.appState.scrollX,
+              scrollY: currentScene.appState.scrollY,
+            },
+          )
+        : payload.pointer;
+
+      setHoveredNote((current) => {
+        const next = {
+          elementId: hitElement.id,
+          x: point.x,
+          y: point.y,
+        };
+
+        if (
+          current?.elementId === next.elementId &&
+          current.x === next.x &&
+          current.y === next.y
+        ) {
+          return current;
+        }
+
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateSelectedMetadata = (patch: Partial<ArchitectureElementMetadata>) => {
+    if (!selectedElementId) {
+      return;
+    }
+
+    setArchitecture((current) => {
+      const existing = current.elements[selectedElementId] ?? createEmptyMetadata(selectedElementId);
+      return {
+        ...current,
+        elements: {
+          ...current.elements,
+          [selectedElementId]: {
+            ...existing,
+            ...patch,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      };
+    });
+  };
+
+  const addLink = () => {
+    if (!selectedMetadata) {
+      return;
+    }
+
+    updateSelectedMetadata({
+      links: [
+        ...selectedMetadata.links,
+        { id: crypto.randomUUID(), label: "Link", url: "https://" },
+      ],
+    });
+  };
+
+  const updateLink = (
+    linkId: string,
+    patch: Partial<ArchitectureElementMetadata["links"][number]>,
+  ) => {
+    if (!selectedMetadata) {
+      return;
+    }
+
+    updateSelectedMetadata({
+      links: selectedMetadata.links.map((link) =>
+        link.id === linkId ? { ...link, ...patch } : link,
+      ),
+    });
+  };
+
+  const removeLink = (linkId: string) => {
+    if (!selectedMetadata) {
+      return;
+    }
+
+    updateSelectedMetadata({
+      links: selectedMetadata.links.filter((link) => link.id !== linkId),
+    });
+  };
+
+  const focusElement = (elementId: string) => {
+    const element = scene.elements.find((item) => item.id === elementId);
+    if (!element || !excalidrawApi) {
+      return;
+    }
+
+    excalidrawApi.updateScene({
+      appState: {
+        ...safeAppStateForExport(scene.appState),
+        selectedElementIds: { [elementId]: true },
+      },
+    });
+    excalidrawApi.scrollToContent([element], {
+      fitToContent: true,
+      animate: true,
+    });
+    setSelectedElementId(elementId);
+    setSidebarOpen(true);
+  };
+
+  const exportJson = () => {
+    const diagram: PersistedDiagram = {
+      excalidrawScene: {
+        elements: [...scene.elements],
+        appState: safeAppStateForExport(scene.appState),
+        files: scene.files ?? {},
+      },
+      architecture,
+    };
+
+    triggerDownload("architecture-canvas.json", JSON.stringify(diagram, null, 2));
+  };
+
+  const exportPng = async () => {
+    const blob = await exportToBlob({
+      elements: [...scene.elements],
+      appState: {
+        ...safeAppStateForExport(scene.appState),
+        exportBackground: true,
+      },
+      files: scene.files ?? {},
+      mimeType: "image/png",
+    });
+    triggerDownload("architecture-canvas.png", blob);
+  };
+
+  const importJson = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || !excalidrawApi) {
+      return;
+    }
+
+    const text = await file.text();
+    const diagram = normalizeImportedDiagram(JSON.parse(text) as PersistedDiagram);
+    setArchitecture(diagram.architecture);
+    setInitialData({
+      elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
+      appState: diagram.excalidrawScene.appState,
+      files: diagram.excalidrawScene.files as BinaryFiles,
+    });
+    excalidrawApi.updateScene({
+      elements: diagram.excalidrawScene.elements as ExcalidrawInitialDataState["elements"],
+      appState: diagram.excalidrawScene.appState as unknown as AppState,
+      collaborators: new Map(),
+    });
+    if (diagram.excalidrawScene.files) {
+      excalidrawApi.addFiles(Object.values(diagram.excalidrawScene.files) as BinaryFiles[keyof BinaryFiles][]);
+    }
+    event.target.value = "";
+  };
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">
+            <StickyNote size={18} />
+          </div>
+          <div>
+            <h1>Architecture Canvas</h1>
+            <p>Sketch systems. Keep the context attached.</p>
+          </div>
+        </div>
+
+        <div className="toolbar-group search-box">
+          <Search size={16} />
+          <input
+            aria-label="Search notes and metadata"
+            placeholder="Search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {searchQuery ? (
+            <button className="icon-button subtle" onClick={() => setSearchQuery("")} title="Clear search">
+              <X size={16} />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="toolbar-group">
+          <button
+            className={architecture.settings.showHoverNotes ? "tool-button active" : "tool-button"}
+            onClick={() => updateSettings({ showHoverNotes: !architecture.settings.showHoverNotes })}
+            title="Toggle hover notes"
+          >
+            {architecture.settings.showHoverNotes ? <Eye size={16} /> : <EyeOff size={16} />}
+            <span>Hover notes</span>
+          </button>
+          <button
+            className={architecture.settings.showNoteBadges ? "tool-button active" : "tool-button"}
+            onClick={() => updateSettings({ showNoteBadges: !architecture.settings.showNoteBadges })}
+            title="Toggle note badges"
+          >
+            <StickyNote size={16} />
+            <span>Badges</span>
+          </button>
+        </div>
+
+        <div className="toolbar-group">
+          <input
+            ref={importInputRef}
+            className="hidden-input"
+            type="file"
+            accept="application/json,.json"
+            onChange={importJson}
+          />
+          <button className="icon-button" onClick={() => importInputRef.current?.click()} title="Import JSON">
+            <FileUp size={17} />
+          </button>
+          <button className="icon-button" onClick={exportJson} title="Export JSON">
+            <FileDown size={17} />
+          </button>
+          <button className="icon-button" onClick={exportPng} title="Export PNG">
+            <Image size={17} />
+          </button>
+        </div>
+
+        <button
+          className="icon-button"
+          onClick={() => setSidebarOpen((open) => !open)}
+          title={sidebarOpen ? "Hide details" : "Show details"}
+        >
+          {sidebarOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+        </button>
+      </header>
+
+      <section className="workspace">
+        <div className="canvas-wrap">
+          {isHydrated ? (
+            <Excalidraw
+              excalidrawAPI={handleExcalidrawApi}
+              initialData={initialData ?? undefined}
+              onChange={handleCanvasChange}
+              onPointerUpdate={handlePointerUpdate}
+            />
+          ) : (
+            <div className="canvas-loading">Loading canvas</div>
+          )}
+
+          {architecture.settings.showNoteBadges
+            ? scene.elements.map((element) => {
+                const metadata = architecture.elements[element.id];
+                if (!hasMetadataContent(metadata)) {
+                  return null;
+                }
+
+                return (
+                  <button
+                    key={element.id}
+                    className="note-badge"
+                    style={(() => {
+                      const point = toViewportPoint(element, scene.appState);
+                      return {
+                        left: point.x + 8,
+                        top: point.y - 12,
+                      };
+                    })()}
+                    onClick={() => focusElement(element.id)}
+                    title="Open component notes"
+                  >
+                    <StickyNote size={14} />
+                  </button>
+                );
+              })
+            : null}
+
+          {hoveredNote && hoveredMetadata ? (
+            <div
+              className="note-popover"
+              style={{
+                left: hoveredNote.x + 16,
+                top: hoveredNote.y + 16,
+              }}
+            >
+              <div className="note-popover-title">
+                {getElementLabel(hoveredElement, hoveredMetadata)}
+              </div>
+              <p>{hoveredMetadata.notes}</p>
+              <button onClick={() => focusElement(hoveredNote.elementId)}>Edit notes</button>
+            </div>
+          ) : null}
+
+          {searchQuery ? (
+            <div className="search-results">
+              <div className="search-results-header">
+                <strong>{searchResults.length}</strong>
+                <span>{searchResults.length === 1 ? "match" : "matches"}</span>
+              </div>
+              {searchResults.slice(0, 8).map(({ element, metadata }) => (
+                <button key={element.id} onClick={() => focusElement(element.id)}>
+                  <span>{getElementLabel(element, metadata)}</span>
+                  <small>{metadata?.owner || metadata?.status || element.type}</small>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {sidebarOpen ? (
+          <aside className="sidebar">
+            {selectedElementId && selectedMetadata ? (
+              <>
+                <div className="sidebar-header">
+                  <div>
+                    <span className="eyebrow">Selected component</span>
+                    <h2>{getElementLabel(selectedElement, selectedMetadata)}</h2>
+                  </div>
+                  <button className="icon-button subtle" onClick={() => setSidebarOpen(false)} title="Close details">
+                    <X size={17} />
+                  </button>
+                </div>
+
+                <label className="field">
+                  <span>Name</span>
+                  <input
+                    value={selectedMetadata.name}
+                    placeholder="API gateway, Orders DB..."
+                    onChange={(event) => updateSelectedMetadata({ name: event.target.value })}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Notes</span>
+                  <textarea
+                    value={selectedMetadata.notes}
+                    placeholder="Purpose, assumptions, risks, handoff details..."
+                    onChange={(event) => updateSelectedMetadata({ notes: event.target.value })}
+                  />
+                </label>
+
+                <div className="field-grid">
+                  <label className="field">
+                    <span>Owner</span>
+                    <input
+                      value={selectedMetadata.owner}
+                      placeholder="Team or person"
+                      onChange={(event) => updateSelectedMetadata({ owner: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Environment</span>
+                    <select
+                      value={selectedMetadata.environment}
+                      onChange={(event) =>
+                        updateSelectedMetadata({
+                          environment: event.target.value as ArchitectureElementMetadata["environment"],
+                        })
+                      }
+                    >
+                      <option value="">Unset</option>
+                      <option value="dev">Dev</option>
+                      <option value="staging">Staging</option>
+                      <option value="prod">Prod</option>
+                      <option value="shared">Shared</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="field-grid">
+                  <label className="field">
+                    <span>Criticality</span>
+                    <select
+                      value={selectedMetadata.criticality}
+                      onChange={(event) =>
+                        updateSelectedMetadata({
+                          criticality: event.target.value as ArchitectureElementMetadata["criticality"],
+                        })
+                      }
+                    >
+                      <option value="">Unset</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Status</span>
+                    <select
+                      value={selectedMetadata.status}
+                      onChange={(event) =>
+                        updateSelectedMetadata({
+                          status: event.target.value as ArchitectureElementMetadata["status"],
+                        })
+                      }
+                    >
+                      <option value="">Unset</option>
+                      <option value="active">Active</option>
+                      <option value="deprecated">Deprecated</option>
+                      <option value="planned">Planned</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="links-section">
+                  <div className="section-title">
+                    <span>Links</span>
+                    <button className="small-button" onClick={addLink}>
+                      <Plus size={14} />
+                      <span>Add</span>
+                    </button>
+                  </div>
+
+                  {selectedMetadata.links.length ? (
+                    selectedMetadata.links.map((link) => (
+                      <div className="link-row" key={link.id}>
+                        <input
+                          value={link.label}
+                          aria-label="Link label"
+                          onChange={(event) => updateLink(link.id, { label: event.target.value })}
+                        />
+                        <input
+                          value={link.url}
+                          aria-label="Link URL"
+                          onChange={(event) => updateLink(link.id, { url: event.target.value })}
+                        />
+                        <button className="icon-button subtle" onClick={() => removeLink(link.id)} title="Remove link">
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="empty-copy">Attach repository, dashboard, runbook, or ADR links.</p>
+                  )}
+                </div>
+
+                <div className="sidebar-footer">
+                  <Download size={15} />
+                  <span>Autosaved locally. Export JSON to share with notes.</span>
+                </div>
+              </>
+            ) : (
+              <div className="empty-state">
+                <StickyNote size={30} />
+                <h2>Select a component</h2>
+                <p>Attach notes, ownership, status, links, and other architecture context.</p>
+              </div>
+            )}
+          </aside>
+        ) : null}
+      </section>
+    </main>
+  );
+}
+
+export default App;
