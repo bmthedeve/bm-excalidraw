@@ -25,7 +25,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import appLogoUrl from "../bm-excalidraw logo background removed.png";
 import {
   ArchitectureElementMetadata,
   ArchitectureState,
@@ -112,6 +113,47 @@ const getElementLabel = (
   }
 
   return "Architecture component";
+};
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const highlightText = (text: string, query: string): ReactNode => {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) {
+    return text;
+  }
+
+  const parts = text.split(new RegExp(`(${escapeRegExp(trimmedQuery)})`, "gi"));
+  return parts.map((part, index) =>
+    part.toLowerCase() === trimmedQuery.toLowerCase() ? (
+      <mark key={`${part}-${index}`} className="search-highlight">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+};
+
+const getMatchPreview = (
+  element: OrderedExcalidrawElement,
+  metadata: ArchitectureElementMetadata | undefined,
+  query: string,
+) => {
+  const fields = [
+    metadata?.notes,
+    metadata?.name,
+    metadata?.owner,
+    metadata?.status,
+    metadata?.environment,
+    metadata?.criticality,
+    "text" in element && typeof element.text === "string" ? element.text : "",
+    ...(metadata?.links.flatMap((link) => [link.label, link.url]) ?? []),
+  ].filter((value): value is string => Boolean(value?.trim()));
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const match = fields.find((field) => field.toLowerCase().includes(normalizedQuery));
+  return match ?? metadata?.owner ?? metadata?.status ?? element.type;
 };
 
 const findElementAtPoint = (
@@ -312,6 +354,19 @@ const applyDiagramToEditor = (
   }
 };
 
+const isTextEditingTarget = (target: EventTarget | null) => {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  return (
+    target.isContentEditable ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  );
+};
+
 function App() {
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [scene, setScene] = useState<SceneState>({
@@ -327,8 +382,12 @@ function App() {
   const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const excalidrawApiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const sceneRef = useRef(scene);
   const architectureRef = useRef(architecture);
+  const searchQueryRef = useRef(searchQuery);
 
   useEffect(() => {
     sceneRef.current = scene;
@@ -337,6 +396,10 @@ function App() {
   useEffect(() => {
     architectureRef.current = architecture;
   }, [architecture]);
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+  }, [searchQuery]);
 
   useEffect(() => {
     let isMounted = true;
@@ -394,19 +457,69 @@ function App() {
   }, [architecture, isHydrated, scene]);
 
   useEffect(() => {
-    const openImporter = (event: KeyboardEvent) => {
-      const isOpenShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o";
-      if (!isOpenShortcut) {
+    const handleShortcuts = (event: KeyboardEvent) => {
+      const isSearchFocused = document.activeElement === searchInputRef.current;
+      const isEscapeSearchExit =
+        event.key === "Escape" &&
+        (isSearchFocused || Boolean(searchQueryRef.current)) &&
+        (isSearchFocused || !isTextEditingTarget(event.target));
+      if (isEscapeSearchExit) {
+        event.preventDefault();
+        if (searchQueryRef.current) {
+          setSearchQuery("");
+          return;
+        }
+
+        searchInputRef.current?.blur();
+        window.requestAnimationFrame(() => {
+          canvasWrapRef.current?.focus({ preventScroll: true });
+        });
         return;
       }
 
-      event.preventDefault();
-      event.stopPropagation();
-      importInputRef.current?.click();
+      const isOpenShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o";
+      if (isOpenShortcut) {
+        event.preventDefault();
+        event.stopPropagation();
+        importInputRef.current?.click();
+        return;
+      }
+
+      const isSidebarShortcut = (event.metaKey || event.ctrlKey) && event.key === "\\";
+      if (isSidebarShortcut) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSidebarOpen((isOpen) => !isOpen);
+        return;
+      }
+
+      const isSearchShortcut =
+        event.key === "/" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !isTextEditingTarget(event.target);
+      if (isSearchShortcut) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      const isLaserShortcut =
+        event.key.toLowerCase() === "k" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isTextEditingTarget(event.target);
+      if (isLaserShortcut) {
+        excalidrawApiRef.current?.setActiveTool({ type: "laser" });
+      }
     };
 
-    window.addEventListener("keydown", openImporter, { capture: true });
-    return () => window.removeEventListener("keydown", openImporter, { capture: true });
+    window.addEventListener("keydown", handleShortcuts, { capture: true });
+    return () => window.removeEventListener("keydown", handleShortcuts, { capture: true });
   }, []);
 
   const selectedElement = useMemo(
@@ -471,6 +584,7 @@ function App() {
   };
 
   const handleExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI) => {
+    excalidrawApiRef.current = api;
     setExcalidrawApi((current) => (current === api ? current : api));
   }, []);
 
@@ -649,7 +763,7 @@ function App() {
       architecture,
     };
 
-    triggerDownload("architecture-canvas.json", JSON.stringify(diagram, null, 2));
+    triggerDownload("bm-excalidraw.json", JSON.stringify(diagram, null, 2));
   };
 
   const exportPng = async () => {
@@ -662,7 +776,7 @@ function App() {
       files: scene.files ?? {},
       mimeType: "image/png",
     });
-    triggerDownload("architecture-canvas.png", blob);
+    triggerDownload("bm-excalidraw.png", blob);
   };
 
   const importJson = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -685,10 +799,10 @@ function App() {
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
-            <StickyNote size={18} />
+            <img src={appLogoUrl} alt="bm-excalidraw" />
           </div>
           <div>
-            <h1>Architecture Canvas</h1>
+            <h1>bm-excalidraw</h1>
             <p>Sketch systems. Keep the context attached.</p>
           </div>
         </div>
@@ -696,6 +810,7 @@ function App() {
         <div className="toolbar-group search-box">
           <Search size={16} />
           <input
+            ref={searchInputRef}
             aria-label="Search notes and metadata"
             placeholder="Search"
             value={searchQuery}
@@ -756,7 +871,7 @@ function App() {
       </header>
 
       <section className="workspace">
-        <div className="canvas-wrap">
+        <div ref={canvasWrapRef} className="canvas-wrap" tabIndex={-1}>
           {isHydrated ? (
             <Excalidraw
               excalidrawAPI={handleExcalidrawApi}
@@ -804,9 +919,9 @@ function App() {
               }}
             >
               <div className="note-popover-title">
-                {getElementLabel(hoveredElement, hoveredMetadata)}
+                {highlightText(getElementLabel(hoveredElement, hoveredMetadata), searchQuery)}
               </div>
-              <p>{hoveredMetadata.notes}</p>
+              <p>{highlightText(hoveredMetadata.notes, searchQuery)}</p>
               <button onClick={() => focusElement(hoveredNote.elementId)}>Edit notes</button>
             </div>
           ) : null}
@@ -819,8 +934,8 @@ function App() {
               </div>
               {searchResults.slice(0, 8).map(({ element, metadata }) => (
                 <button key={element.id} onClick={() => focusElement(element.id)}>
-                  <span>{getElementLabel(element, metadata)}</span>
-                  <small>{metadata?.owner || metadata?.status || element.type}</small>
+                  <span>{highlightText(getElementLabel(element, metadata), searchQuery)}</span>
+                  <small>{highlightText(getMatchPreview(element, metadata, searchQuery), searchQuery)}</small>
                 </button>
               ))}
             </div>
@@ -857,6 +972,11 @@ function App() {
                     placeholder="Purpose, assumptions, risks, handoff details..."
                     onChange={(event) => updateSelectedMetadata({ notes: event.target.value })}
                   />
+                  {searchQuery.trim() && selectedMetadata.notes.toLowerCase().includes(searchQuery.trim().toLowerCase()) ? (
+                    <div className="note-match-preview">
+                      {highlightText(selectedMetadata.notes, searchQuery)}
+                    </div>
+                  ) : null}
                 </label>
 
                 <div className="field-grid">

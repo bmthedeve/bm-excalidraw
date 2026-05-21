@@ -74,10 +74,19 @@ button {
   place-items: center;
   width: 38px;
   height: 38px;
-  color: #163d3a;
-  background: #cce8dd;
-  border: 1px solid #a9d2c3;
+  background: #ffffff;
+  border: 1px solid var(--border);
   border-radius: 8px;
+  overflow: hidden;
+}
+
+.brand-mark img {
+  display: block;
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  transform: scale(1.22);
+  transform-origin: center;
 }
 
 .brand h1 {
@@ -179,6 +188,10 @@ button {
   min-height: 0;
 }
 
+.canvas-wrap:focus {
+  outline: none;
+}
+
 .canvas-loading {
   display: grid;
   place-items: center;
@@ -271,6 +284,19 @@ button {
   padding: 10px;
   line-height: 1.45;
   resize: vertical;
+}
+
+.note-match-preview {
+  max-height: 120px;
+  padding: 9px 10px;
+  overflow: auto;
+  color: #3d4338;
+  background: #fffef4;
+  border: 1px solid #e2d9a7;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .field input:focus,
@@ -388,6 +414,13 @@ button {
   background: var(--accent-soft);
   border-radius: 7px;
   cursor: pointer;
+}
+
+.search-highlight {
+  padding: 0 2px;
+  color: #17202a;
+  background: #ffe76a;
+  border-radius: 3px;
 }
 
 .note-badge {
