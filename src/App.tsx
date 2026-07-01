@@ -378,7 +378,7 @@ function App() {
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [hoveredNote, setHoveredNote] = useState<HoveredNote | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
