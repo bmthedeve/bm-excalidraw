@@ -17,6 +17,7 @@ import {
   FileDown,
   FileUp,
   Image,
+  Map as MapIcon,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -53,6 +54,10 @@ type HoveredNote = {
   x: number;
   y: number;
 };
+
+const MINIMAP_WIDTH = 220;
+const MINIMAP_HEIGHT = 150;
+const MINIMAP_PADDING = 12;
 
 const safeAppStateForExport = (appState: AppState | null) => {
   if (!appState) {
@@ -573,6 +578,55 @@ function App() {
     return searchableElements.filter(({ haystack }) => haystack.includes(query));
   }, [searchQuery, searchableElements]);
 
+  const minimapGeometry = useMemo(() => {
+    const appState = scene.appState;
+    if (!appState) {
+      return null;
+    }
+
+    const zoom = appState.zoom.value;
+    const viewportWidth = appState.width / zoom;
+    const viewportHeight = appState.height / zoom;
+    const viewportX = -appState.scrollX;
+    const viewportY = -appState.scrollY;
+    const visibleElements = scene.elements.filter((element) => !element.isDeleted);
+    const minElementX = visibleElements.length
+      ? Math.min(...visibleElements.map((element) => Math.min(element.x, element.x + element.width)))
+      : viewportX;
+    const minElementY = visibleElements.length
+      ? Math.min(...visibleElements.map((element) => Math.min(element.y, element.y + element.height)))
+      : viewportY;
+    const maxElementX = visibleElements.length
+      ? Math.max(...visibleElements.map((element) => Math.max(element.x, element.x + element.width)))
+      : viewportX + viewportWidth;
+    const maxElementY = visibleElements.length
+      ? Math.max(...visibleElements.map((element) => Math.max(element.y, element.y + element.height)))
+      : viewportY + viewportHeight;
+    const scenePadding = Math.max(80, Math.min(viewportWidth, viewportHeight) * 0.08);
+    const minX = Math.min(minElementX, viewportX) - scenePadding;
+    const minY = Math.min(minElementY, viewportY) - scenePadding;
+    const maxX = Math.max(maxElementX, viewportX + viewportWidth) + scenePadding;
+    const maxY = Math.max(maxElementY, viewportY + viewportHeight) + scenePadding;
+    const drawableWidth = MINIMAP_WIDTH - MINIMAP_PADDING * 2;
+    const drawableHeight = MINIMAP_HEIGHT - MINIMAP_PADDING * 2;
+    const scale = Math.min(drawableWidth / (maxX - minX), drawableHeight / (maxY - minY));
+    const offsetX = (MINIMAP_WIDTH - (maxX - minX) * scale) / 2;
+    const offsetY = (MINIMAP_HEIGHT - (maxY - minY) * scale) / 2;
+
+    return {
+      minX,
+      minY,
+      scale,
+      offsetX,
+      offsetY,
+      viewportWidth,
+      viewportHeight,
+      viewportX,
+      viewportY,
+      visibleElements,
+    };
+  }, [scene.appState, scene.elements]);
+
   const updateSettings = (settings: Partial<ArchitectureState["settings"]>) => {
     setArchitecture((current) => ({
       ...current,
@@ -587,6 +641,35 @@ function App() {
     excalidrawApiRef.current = api;
     setExcalidrawApi((current) => (current === api ? current : api));
   }, []);
+
+  const navigateFromMinimap = useCallback((clientX: number, clientY: number, target: Element) => {
+    if (!minimapGeometry || !excalidrawApiRef.current) {
+      return;
+    }
+
+    const bounds = target.getBoundingClientRect();
+    const sceneX = minimapGeometry.minX + (clientX - bounds.left - minimapGeometry.offsetX) / minimapGeometry.scale;
+    const sceneY = minimapGeometry.minY + (clientY - bounds.top - minimapGeometry.offsetY) / minimapGeometry.scale;
+    excalidrawApiRef.current.updateScene({
+      appState: {
+        scrollX: -(sceneX - minimapGeometry.viewportWidth / 2),
+        scrollY: -(sceneY - minimapGeometry.viewportHeight / 2),
+      },
+    });
+  }, [minimapGeometry]);
+
+  const handleMinimapPointerDown = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    navigateFromMinimap(event.clientX, event.clientY, event.currentTarget);
+  }, [navigateFromMinimap]);
+
+  const handleMinimapPointerMove = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      navigateFromMinimap(event.clientX, event.clientY, event.currentTarget);
+    }
+  }, [navigateFromMinimap]);
 
   const handleCanvasChange = useCallback(
     (
@@ -840,6 +923,15 @@ function App() {
             <StickyNote size={16} />
             <span>Badges</span>
           </button>
+          <button
+            className={architecture.settings.showMinimap ? "tool-button active" : "tool-button"}
+            onClick={() => updateSettings({ showMinimap: !architecture.settings.showMinimap })}
+            title="Toggle minimap"
+            aria-pressed={architecture.settings.showMinimap}
+          >
+            <MapIcon size={16} />
+            <span>Minimap</span>
+          </button>
         </div>
 
         <div className="toolbar-group">
@@ -938,6 +1030,48 @@ function App() {
                   <small>{highlightText(getMatchPreview(element, metadata, searchQuery), searchQuery)}</small>
                 </button>
               ))}
+            </div>
+          ) : null}
+
+          {architecture.settings.showMinimap && minimapGeometry ? (
+            <div className="minimap" role="region" aria-label="Canvas minimap">
+              <div className="minimap-header">
+                <span>Overview</span>
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ showMinimap: false })}
+                  title="Hide minimap"
+                  aria-label="Hide minimap"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <svg
+                viewBox={`0 0 ${MINIMAP_WIDTH} ${MINIMAP_HEIGHT}`}
+                onPointerDown={handleMinimapPointerDown}
+                onPointerMove={handleMinimapPointerMove}
+                aria-label="Drag the viewport to navigate the canvas"
+              >
+                {minimapGeometry.visibleElements.map((element) => (
+                  <rect
+                    key={element.id}
+                    className="minimap-element"
+                    x={minimapGeometry.offsetX + (Math.min(element.x, element.x + element.width) - minimapGeometry.minX) * minimapGeometry.scale}
+                    y={minimapGeometry.offsetY + (Math.min(element.y, element.y + element.height) - minimapGeometry.minY) * minimapGeometry.scale}
+                    width={Math.max(2, Math.abs(element.width) * minimapGeometry.scale)}
+                    height={Math.max(2, Math.abs(element.height) * minimapGeometry.scale)}
+                    rx="1.5"
+                  />
+                ))}
+                <rect
+                  className="minimap-viewport"
+                  x={minimapGeometry.offsetX + (minimapGeometry.viewportX - minimapGeometry.minX) * minimapGeometry.scale}
+                  y={minimapGeometry.offsetY + (minimapGeometry.viewportY - minimapGeometry.minY) * minimapGeometry.scale}
+                  width={minimapGeometry.viewportWidth * minimapGeometry.scale}
+                  height={minimapGeometry.viewportHeight * minimapGeometry.scale}
+                  rx="2"
+                />
+              </svg>
             </div>
           ) : null}
         </div>

@@ -23,6 +23,7 @@ export type ArchitectureElementMetadata = {
 export type ArchitectureSettings = {
   showHoverNotes: boolean;
   showNoteBadges: boolean;
+  showMinimap: boolean;
 };
 
 export type ArchitectureState = {
@@ -69,5 +70,6 @@ export const defaultArchitectureState: ArchitectureState = {
   settings: {
     showHoverNotes: true,
     showNoteBadges: true,
+    showMinimap: true,
   },
 };
