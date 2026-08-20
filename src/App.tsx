@@ -20,6 +20,8 @@ import {
   Map as MapIcon,
   PanelRightClose,
   PanelRightOpen,
+  Pin,
+  PinOff,
   Plus,
   Search,
   StickyNote,
@@ -519,12 +521,26 @@ function App() {
         !event.altKey &&
         !isTextEditingTarget(event.target);
       if (isLaserShortcut) {
-        excalidrawApiRef.current?.setActiveTool({ type: "laser" });
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        window.requestAnimationFrame(() => {
+          excalidrawApiRef.current?.setActiveTool({ type: "laser" });
+        });
+      }
+    };
+
+    const preventBrowserPinchZoom = (event: WheelEvent) => {
+      if (event.ctrlKey && canvasWrapRef.current?.contains(event.target as Node)) {
+        event.preventDefault();
       }
     };
 
     window.addEventListener("keydown", handleShortcuts, { capture: true });
-    return () => window.removeEventListener("keydown", handleShortcuts, { capture: true });
+    window.addEventListener("wheel", preventBrowserPinchZoom, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("keydown", handleShortcuts, { capture: true });
+      window.removeEventListener("wheel", preventBrowserPinchZoom, { capture: true });
+    };
   }, []);
 
   const selectedElement = useMemo(
@@ -879,7 +895,8 @@ function App() {
 
   return (
     <main className="app-shell">
-      <header className="topbar">
+      <div className={architecture.settings.pinHeader ? "header-shell pinned" : "header-shell"}>
+        <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
             <img src={appLogoUrl} alt="bm-excalidraw" />
@@ -960,7 +977,17 @@ function App() {
         >
           {sidebarOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
         </button>
-      </header>
+        <button
+          className={architecture.settings.pinHeader ? "icon-button header-pin active" : "icon-button header-pin"}
+          onClick={() => updateSettings({ pinHeader: !architecture.settings.pinHeader })}
+          title={architecture.settings.pinHeader ? "Unpin header" : "Pin header"}
+          aria-label={architecture.settings.pinHeader ? "Unpin header" : "Pin header"}
+          aria-pressed={architecture.settings.pinHeader}
+        >
+          {architecture.settings.pinHeader ? <PinOff size={17} /> : <Pin size={17} />}
+        </button>
+        </header>
+      </div>
 
       <section className="workspace">
         <div ref={canvasWrapRef} className="canvas-wrap" tabIndex={-1}>

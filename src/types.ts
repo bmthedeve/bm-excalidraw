@@ -24,6 +24,7 @@ export type ArchitectureSettings = {
   showHoverNotes: boolean;
   showNoteBadges: boolean;
   showMinimap: boolean;
+  pinHeader: boolean;
 };
 
 export type ArchitectureState = {
@@ -71,5 +72,6 @@ export const defaultArchitectureState: ArchitectureState = {
     showHoverNotes: true,
     showNoteBadges: true,
     showMinimap: true,
+    pinHeader: false,
   },
 };
