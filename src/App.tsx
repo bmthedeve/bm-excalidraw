@@ -11,6 +11,9 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import {
+  ArrowUp,
+  Check,
+  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -40,6 +43,7 @@ import {
 } from "./types";
 
 const STORAGE_KEY = "architecture-canvas:v1";
+const TOUR_STORAGE_KEY = "bm-excalidraw:product-tour:v1";
 const DATABASE_NAME = "architecture-canvas";
 const DATABASE_VERSION = 1;
 const DIAGRAM_STORE = "diagrams";
@@ -388,6 +392,8 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  const [headerDiscovered, setHeaderDiscovered] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -439,6 +445,20 @@ function App() {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isHydrated) {
+      return;
+    }
+
+    try {
+      if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
+        setTourStep(0);
+      }
+    } catch {
+      // If storage is unavailable, avoid showing the tour on every visit.
+    }
+  }, [isHydrated]);
 
   useEffect(() => {
     if (!isHydrated) {
@@ -651,6 +671,15 @@ function App() {
         ...settings,
       },
     }));
+  };
+
+  const finishTour = () => {
+    try {
+      localStorage.setItem(TOUR_STORAGE_KEY, "complete");
+    } catch {
+      // The tour can still be dismissed for this session.
+    }
+    setTourStep(null);
   };
 
   const handleExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI) => {
@@ -895,7 +924,18 @@ function App() {
 
   return (
     <main className="app-shell">
-      <div className={architecture.settings.pinHeader ? "header-shell pinned" : "header-shell"}>
+      <div
+        className={[
+          "header-shell",
+          architecture.settings.pinHeader ? "pinned" : "",
+          tourStep !== null && tourStep >= 2 ? "tour-open" : "",
+        ].filter(Boolean).join(" ")}
+        onMouseEnter={() => {
+          if (tourStep === 1) {
+            setHeaderDiscovered(true);
+          }
+        }}
+      >
         <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
@@ -1250,6 +1290,98 @@ function App() {
           </aside>
         ) : null}
       </section>
+
+      {tourStep !== null ? (
+        <div className={tourStep === 0 ? "product-tour-layer intro" : "product-tour-layer"}>
+          {tourStep === 1 && !headerDiscovered ? (
+            <div className="tour-top-hint" aria-hidden="true">
+              <ArrowUp size={18} />
+              <span>Move your cursor here</span>
+            </div>
+          ) : null}
+
+          <section
+            className={`tour-card tour-step-${tourStep}`}
+            role="dialog"
+            aria-modal={tourStep === 0}
+            aria-labelledby="tour-title"
+          >
+            <div className="tour-progress" aria-label={`Tour step ${tourStep + 1} of 4`}>
+              {[0, 1, 2, 3].map((step) => (
+                <span key={step} className={step <= tourStep ? "active" : ""} />
+              ))}
+            </div>
+
+            {tourStep === 0 ? (
+              <>
+                <span className="tour-eyebrow">Welcome to bm-excalidraw</span>
+                <h2 id="tour-title">Excalidraw, with architecture context attached</h2>
+                <p>
+                  Draw with the familiar Excalidraw canvas, then add searchable notes,
+                  ownership, environment, status, and useful links to each component.
+                </p>
+              </>
+            ) : null}
+
+            {tourStep === 1 ? (
+              <>
+                <span className="tour-eyebrow">A cleaner canvas</span>
+                <h2 id="tour-title">The header stays out of your way</h2>
+                <p>
+                  Move your cursor to the very top of the window to reveal search, notes,
+                  badges, minimap, import/export, and the header pin.
+                </p>
+                <div className={headerDiscovered ? "tour-success visible" : "tour-success"}>
+                  <Check size={15} /> Header discovered
+                </div>
+              </>
+            ) : null}
+
+            {tourStep === 2 ? (
+              <>
+                <span className="tour-eyebrow">More than drawing</span>
+                <h2 id="tour-title">Keep decisions beside the diagram</h2>
+                <p>
+                  Select an element and open its details to record notes, owner, environment,
+                  criticality, status, and links. Hover notes and badges surface that context
+                  without cluttering the drawing.
+                </p>
+              </>
+            ) : null}
+
+            {tourStep === 3 ? (
+              <>
+                <span className="tour-eyebrow">Navigate large systems</span>
+                <h2 id="tour-title">Use the minimap to stay oriented</h2>
+                <p>
+                  The bottom-right overview shows the whole drawing and your current viewport.
+                  Click or drag inside it to jump around. Toggle it from the header whenever you
+                  need more room.
+                </p>
+                <small>This tour is remembered only in this browser—no account is required.</small>
+              </>
+            ) : null}
+
+            <div className="tour-actions">
+              <button className="tour-skip" type="button" onClick={finishTour}>Skip tour</button>
+              {tourStep > 0 ? (
+                <button className="tour-back" type="button" onClick={() => setTourStep(tourStep - 1)}>
+                  Back
+                </button>
+              ) : null}
+              <button
+                className="tour-next"
+                type="button"
+                disabled={tourStep === 1 && !headerDiscovered}
+                onClick={() => tourStep === 3 ? finishTour() : setTourStep(tourStep + 1)}
+              >
+                {tourStep === 3 ? "Start drawing" : "Next"}
+                {tourStep === 3 ? <Check size={15} /> : <ChevronRight size={15} />}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </main>
   );
 }
