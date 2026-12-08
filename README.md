@@ -121,6 +121,51 @@ npm run preview
 The production bundle is generated in `dist/`. The repository tracks this directory for
 its configured GitHub Pages deployment.
 
+## Docker
+
+The multi-stage Dockerfile builds the app with Node.js and serves the production bundle
+with Nginx on port 80. No backend or volume is needed; diagrams remain in each visitor's
+browser storage. Use HTTPS when deploying to a remote host so browser APIs such as
+`crypto.randomUUID()` are available (localhost also works).
+
+```bash
+docker build -t bm-excalidraw:local .
+docker run --rm -p 8080:80 --name bm-excalidraw bm-excalidraw:local
+```
+
+Open <http://localhost:8080>.
+
+### Publish to Docker Hub
+
+In Docker Hub, select **My Hub → Repositories → Create repository**, choose your personal
+namespace, name it `bm-excalidraw`, and select **Public** visibility. Suggested description:
+`Browser-based architecture diagrams with Excalidraw and structured component metadata.`
+
+With Docker Desktop running and `docker login` completed, replace the username below
+with your Docker ID (which may differ from your GitHub username):
+
+```bash
+export DOCKERHUB_USER=your-dockerhub-username
+docker build -t "$DOCKERHUB_USER/bm-excalidraw:0.1.0" -t "$DOCKERHUB_USER/bm-excalidraw:latest" .
+docker push "$DOCKERHUB_USER/bm-excalidraw:0.1.0"
+docker push "$DOCKERHUB_USER/bm-excalidraw:latest"
+```
+
+The build above targets your machine's architecture. To publish one image supporting both
+Intel/AMD Linux servers and Apple Silicon/ARM64, use this instead:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t "$DOCKERHUB_USER/bm-excalidraw:0.1.0" \
+  -t "$DOCKERHUB_USER/bm-excalidraw:latest" --push .
+```
+
+Anyone can then run the public image:
+
+```bash
+docker run --rm -p 8080:80 YOUR_DOCKERHUB_USERNAME/bm-excalidraw:latest
+```
+
 ## Technology
 
 - React
